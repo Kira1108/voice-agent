@@ -20,6 +20,7 @@ from app.pipeline.component import PipelineComponent
 from .alarm import Alarm
 from .bot_state import BotState
 from .rules import STOP_WORDS, is_backchannel, is_barge_in, is_stop_command
+from app.plugins.turn.bc_classifier import is_backchannel_ngram
 
 
 class UserUtteranceAggregator(PipelineComponent):
@@ -377,7 +378,8 @@ class BargeInAggregator(SmartTurnKeywordInterruptAggregator):
             self.interrupt_bot(frame)
             
         # if it is a backchannel, ignore
-        elif is_backchannel(frame.text):
+        # elif is_backchannel(frame.text):
+        elif is_backchannel_ngram(frame.text):
             self.logger.debug(f"{tag} backchannel while bot busy, ignored: {frame.text!r}")
             
         # 1. this method call interrupt_bot method, but not start a new turn because the user is barge-ing in (not finished)

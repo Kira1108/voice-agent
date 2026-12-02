@@ -64,7 +64,7 @@ class ConversationContext:
     def __init__(self, 
             max_turns: int = 50, 
             partial: str = "drop", 
-            interrupted_marker: str = "（被打断）"
+            interrupted_marker: str = "... ..."
         ):
         if partial not in ("drop", "cut"):
             raise ValueError(f"partial must be 'drop' or 'cut', got {partial!r}")
