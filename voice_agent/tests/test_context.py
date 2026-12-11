@@ -6,7 +6,7 @@ import pytest
 from pydantic_ai.messages import ModelRequest, ModelResponse
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
-from app.context import ConversationContext
+from app.context import ConversationContext, strip_markers
 from app.frame import AudioFrame, BotSpokeFrame, ConversationFrame, InterruptFrame, TextFrame
 from app.plugins.llm.naive_agent import NaiveAgentComponent
 from app.plugins.tts.component import Qwen3TTSComponent
@@ -298,3 +298,26 @@ async def test_webrtc_output_forwards_the_history_to_the_page(controller):
     controller.receive(ConversationFrame(turns=[{"user": "hi"}]))
     await asyncio.sleep(0.05)
     assert [f.turns for f in sent if isinstance(f, ConversationFrame)] == [[{"user": "hi"}]]
+
+
+# ---- markers the model copies from the history ----
+
+def test_strip_markers_removes_the_configured_marker_and_bracketed_look_alikes():
+    text = "好的（被打断）。我说到哪了(被打断了)，嗯... ...（用户没说话）(Interrupted) 北京时间（UTC+8）。"
+    assert strip_markers(text, "... ...") == "好的。我说到哪了，嗯 北京时间（UTC+8）。"
+    assert ConversationContext(interrupted_marker="... ...").strip_markers("查到了... ...（被打断）") == "查到了"
+
+
+async def test_the_chatbot_never_says_nor_remembers_a_marker():
+    async def imitating(messages, info: AgentInfo):
+        for piece in ("刚才说到庙里（被打断）", "。老和尚在讲故事... ...", "。"):
+            yield piece
+
+    llm = NaiveAgentComponent(model=FunctionModel(stream_function=imitating),
+                              context=ConversationContext(interrupted_marker="... ..."))
+    out = Collect()
+    llm.downstream = out
+    await llm.handle(TextFrame(text="继续讲", utterance_id=1))
+    spoken = "".join(f.text for f in out.frames)
+    assert "被打断" not in spoken and "... ..." not in spoken and "老和尚在讲故事" in spoken
+    assert llm.context.snapshot()[-1]["generated"] == "刚才说到庙里。老和尚在讲故事。"

@@ -74,6 +74,18 @@ class Config:
         return self._get_env("DEEPSEEK_API_KEY")
 
     @property
+    def dashscope_api_key(self):
+        """Qwen realtime speech model (app/plugins/llm/qwen_realtime.py)."""
+        return self._get_env("DASHSCOPE_API_KEY")
+
+    @property
+    def qwen_realtime_url(self):
+        return self._get_env("QWEN_REALTIME_URL") or (
+            "wss://llm-hhg6d2xic160hl1o.cn-beijing.maas.aliyuncs.com/api-ws/v1/realtime"
+            "?model=qwen-audio-3.1-realtime-plus"
+        )
+
+    @property
     def volc_tts_api_key(self):
         return self._get_env("VOLC_TTS_API_KEY")
 

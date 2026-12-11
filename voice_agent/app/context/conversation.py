@@ -32,6 +32,19 @@ from app.frame.base import _join_text
 logger = _logger.bind(component="Context")
 
 FULLY_HEARD = 0.999  # float slack: a sentence played to its last chunk
+
+# history markers in brackets, as models copy them into replies: whatever the marker is configured to now,
+# they also come up with the old wording or their own (（被打断）, (被打断了), （用户没说话）, (interrupted))
+_MARKER_LIKE = re.compile(r"\s*[（(]\s*(?:被打断了?|打断了?|用户没说话|interrupted)\s*[）)]", re.IGNORECASE)
+
+
+def strip_markers(text: str, *markers: str) -> str:
+    """Remove history markers a model copied into its reply: the given ones, and bracketed look-alikes.
+    Never spoken nor remembered: a reply that repeats them teaches the next turn to repeat them too."""
+    for marker in markers:
+        if marker:
+            text = text.replace(marker, "")
+    return _MARKER_LIKE.sub("", text)
 # a sentence: up to an end mark, with the closing quotes / brackets that follow it
 _SENTENCE = re.compile(r"[^。！？!?.\n]*[。！？!?.\n]+[”’」』）)】\]》\"']*|[^。！？!?.\n]+$")
 
@@ -161,6 +174,10 @@ class ConversationContext:
                 break
             break  # nothing after a chunk cut off was heard
         return text
+
+    def strip_markers(self, text: str, *extra: str) -> str:
+        """`strip_markers` with this context's interrupted marker, plus `extra` markers of the caller."""
+        return strip_markers(text, self.interrupted_marker, *extra)
 
     def clear(self):
         self.turns.clear()

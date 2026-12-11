@@ -500,12 +500,8 @@ class STFRComponent(PipelineComponent):
         self.logger.warning(f"{tag} responder promised without delegating: task #{task.id} started for it")
 
     def _unmark(self, text: str) -> str:
-        """Remove the markers of the history (（用户没说话）, （被打断）): models imitate them in their replies.
-        A marker never holds a sentence end, so it is never split across two pieces of the stream."""
-        for marker in (NOTICE, self.context.interrupted_marker):
-            if marker:
-                text = text.replace(marker, "")
-        return text
+        """Remove the markers of the history (（用户没说话）, the interrupted marker): models imitate them."""
+        return self.context.strip_markers(text, NOTICE)
 
     def _push(self, text: str, uid: int, frame: TextFrame | None, started: float,
               is_first: bool = False, is_end: bool = False):

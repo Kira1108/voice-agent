@@ -217,7 +217,8 @@ async def test_barge_in_while_speaking_takes_the_turn(controller, detector, broa
 async def test_barge_in_while_thinking_reopens_the_previous_turn(controller, detector, broadcasts):
     agg = make(BargeInAggregator, controller)
     await agg.handle(utterance(39, "啊，那个。"))
-    await agg.handle(interim(40, "就是")); await settle()
+    # "就是" alone counts as a backchannel (bc_classifier): the interim that interrupts says more
+    await agg.handle(interim(40, "就是我想")); await settle()
     await agg.handle(utterance(40, "就是我想订个餐厅。"))
     assert interrupts(broadcasts) == [39]
     assert agg.downstream.texts == ["啊，那个。", "啊，那个。就是我想订个餐厅。"]

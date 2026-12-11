@@ -65,6 +65,7 @@ GitHub README 不支持直接播放这些音频，可点击链接下载收听。
 | --- | --- | --- |
 | 语音助手 | 多轮对话、smart turn、插话打断 | WebRTC / WebSocket |
 | 快答慢想 | 前台对话，后台并行执行任务 | WebRTC 的 `stfr` 模式 |
+| 端到端语音 | 一个实时语音模型（Qwen Realtime）完成断句、识别、回答和发声；能调用工具（时间、联网搜索、读网页），调用前先说一句垫话 | WebRTC 的 `realtime` 模式 |
 | 语音翻译 | 中文识别后生成英文语音；片段不足时可以等待补充 | WebRTC / WebSocket |
 | 本地 LLM 聊天 | 通过独立的 MLX LLM 服务生成回答 | WebRTC 的 `simple_chat` 模式 |
 | 变声 | 识别中文，再用另一个音色合成中文 | WebSocket |
@@ -103,8 +104,11 @@ export TENCENT_ASR_SECRET_ID="你的腾讯云 Secret ID"
 export TENCENT_ASR_SECRET_KEY="你的腾讯云 Secret Key"
 export TENCENT_ASR_APPID="你的腾讯云 App ID"
 
-# 体验快答慢想的搜索、读网页时需要
+# 快答慢想、端到端语音的搜索和读网页需要
 export DEEPSEEK_API_KEY="你的 DeepSeek API Key"
+
+# 体验端到端语音（realtime 模式）时需要；QWEN_REALTIME_URL 可选，用来换接入地址或模型
+export DASHSCOPE_API_KEY="你的百炼 API Key"
 ```
 
 也可以把变量写入 `~/.env`，项目配置会读取该文件。各服务需在自己的账号下开通相应能力。
@@ -231,7 +235,7 @@ WebRTC 页面也会显示双轨说话时间线、每轮延迟、对话历史；�
 
 | 接口 | 用途 |
 | --- | --- |
-| `POST /webrtc/{agent}/offer` | WebRTC SDP 信令，`agent` 为 `chatbot`、`stfr`、`simple_chat` 或 `translator` |
+| `POST /webrtc/{agent}/offer` | WebRTC SDP 信令，`agent` 为 `chatbot`、`stfr`、`realtime`、`simple_chat` 或 `translator` |
 | `WS /websocket/chatbot` | 可打断的语音对话，默认使用 OpenRouter |
 | `WS /websocket/translator` | 中文语音转英文语音，默认使用 OpenRouter |
 | `WS /websocket/voice_changer` | 本地识别与合成的变声 |

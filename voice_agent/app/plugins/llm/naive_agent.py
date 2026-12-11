@@ -3,7 +3,7 @@ from typing import AsyncGenerator
 from pydantic_ai import Agent
 from pydantic_ai.models import Model
 
-from app.context import ConversationContext
+from app.context import ConversationContext, strip_markers
 from app.frame import InterruptFrame, StopFrame, TextFrame, TextStreamFrame
 from app.metrics.latency import mark
 from app.pipeline.component import PipelineComponent
@@ -116,6 +116,10 @@ class NaiveAgentComponent(PipelineComponent):
             is_end=is_end
         ))
 
+    def _unmark(self, text: str) -> str:
+        """Remove the history markers models copy into replies (the interrupted marker and look-alikes)."""
+        return self.context.strip_markers(text) if self.context is not None else strip_markers(text)
+
     async def handle(self, frame):
         
         if not isinstance(frame, TextFrame) or not frame.text.strip():
@@ -144,11 +148,12 @@ class NaiveAgentComponent(PipelineComponent):
                 buffer += delta
                 generated += delta
                 sentence, buffer = split_sentences(buffer)
-                if sentence:
+                sentence = self._unmark(sentence)
+                if sentence.strip():
                     self._push_text(sentence, frame, tag, started, is_first=is_first)
                     is_first = False
-                    
 
+            buffer = self._unmark(buffer)
             if buffer.strip():
                 self._push_text(buffer.strip(), frame, tag, started, is_first=is_first)
                 is_first = False
@@ -161,6 +166,7 @@ class NaiveAgentComponent(PipelineComponent):
             self.logger.error(f"{tag} LLM error: {e}")
 
         # provisional: replaced by what the transport reports as heard (an interrupt never gets here)
+        generated = self._unmark(generated)
         if self.context is not None:
             self.context.set_generated(frame.utterance_id, generated.strip())
             
