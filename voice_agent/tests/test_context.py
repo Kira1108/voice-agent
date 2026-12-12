@@ -321,3 +321,44 @@ async def test_the_chatbot_never_says_nor_remembers_a_marker():
     spoken = "".join(f.text for f in out.frames)
     assert "被打断" not in spoken and "... ..." not in spoken and "老和尚在讲故事" in spoken
     assert llm.context.snapshot()[-1]["generated"] == "刚才说到庙里。老和尚在讲故事。"
+
+
+# ---- what the bot did: tool calls and their results in the history
+
+def kinds(history):
+    out = []
+    for m in history:
+        for p in m.parts:
+            out.append(f"{'bot' if isinstance(m, ModelResponse) else 'req'}:{type(p).__name__}"
+                       + (f":{getattr(p, 'tool_name', '')}" if hasattr(p, "tool_name") else ""))
+    return out
+
+
+def test_actions_and_lookups_go_into_the_history_as_tool_calls():
+    ctx = ConversationContext()
+    ctx.add_user(1, "黄仁勋最近在干嘛")
+    ctx.set_generated(1, "我帮你查一下。")
+    ctx.add_action(1, "delegate", {"instruction": "查黄仁勋的近况"}, "已交给后台，任务 #1")
+    ctx.add_notice(-1, [("show_task", {"task_id": 1}, "查到：他在台北发布了新芯片")])
+
+    prompt, history = ctx.prompt_and_history(-1)       # the turn it opens itself: no prompt
+    assert prompt is None
+    assert kinds(history) == [
+        "req:UserPromptPart", "bot:TextPart", "bot:ToolCallPart:delegate",
+        "req:ToolReturnPart:delegate", "bot:ToolCallPart:show_task", "req:ToolReturnPart:show_task",
+    ]
+
+    ctx.set_generated(-1, "查到了，他在台北发布了新芯片。")
+    ctx.add_user(2, "什么芯片")
+    prompt, history = ctx.prompt_and_history(2)
+    assert prompt == "什么芯片"
+    assert kinds(history)[-2:] == ["req:ToolReturnPart:show_task", "bot:TextPart"]
+    assert [t["user"] for t in ctx.snapshot()] == ["黄仁勋最近在干嘛", None, "什么芯片"]
+
+
+def test_a_dropped_turn_leaves_no_trace():
+    ctx = ConversationContext()
+    ctx.add_user(1, "你好")
+    ctx.add_notice(-1, [("show_task", {"task_id": 1}, "查到：…")])
+    ctx.drop(-1)
+    assert [t["utterance_id"] for t in ctx.snapshot()] == [1]

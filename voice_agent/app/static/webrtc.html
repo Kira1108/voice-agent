@@ -89,6 +89,8 @@
   .msg.bot.cut { background: rgb(217 72 28 / .07); }
   .msg.bot.pending { background: transparent; border: 1px dashed var(--rule); color: var(--muted); }
   .msg del { color: var(--muted); text-decoration-color: var(--flare); }
+  .msg .meta.action { color: var(--think); }
+  .msg .meta.action::before { content: "↳ "; }
   .msg .meta { display: block; margin-top: 3px; font: 11px var(--sans); color: var(--muted); }
   .msg.user .meta { text-align: right; color: rgb(255 255 255 / .72); }
 
@@ -403,6 +405,12 @@ function renderConversation(turns) {
       if (unheard && unheard.trim()) bot.append(el("del", null, unheard));
       const meta = !t.interrupted ? "播完" : heard ? "被打断，只记听到的部分" : "被打断，一句都没听到，不进历史";
       bot.append(el("span", "meta", meta));
+    }
+    // what the bot did in this turn: in the history as tool calls, so the next turn knows what it handed off
+    for (const act of t.actions || []) {
+      const what = act.tool === "delegate" ? `交给后台查：${act.args.instruction}`
+        : act.tool === "cancel_task" ? `取消了任务 #${act.args.task_id}` : act.tool;
+      bot.append(el("span", "meta action", what));
     }
     chat.append(bot);
   });

@@ -6,7 +6,7 @@ from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, ToolCall
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, FunctionModel
 
 from app.frame import TextFrame, TextStreamFrame, UserStartedSpeakingFrame, UserStoppedSpeakingFrame
-from app.plugins.llm.translator import PAUSE, SimulTranslator, SimulTranslatorComponent, _trim
+from app.plugins.llm.translator import MUST_TRANSLATE, PAUSE, SimulTranslator, SimulTranslatorComponent, _trim
 
 
 class Sink:
@@ -73,7 +73,7 @@ async def test_after_max_waits_the_next_fragment_must_be_translated():
 
 
 async def test_speaker_pause_forces_the_pending_translation(controller):
-    script = Script(wait_on={"帮我"}, translations={PAUSE: "help me."})
+    script = Script(wait_on={"帮我"}, translations={PAUSE + MUST_TRANSLATE: "help me."})
     comp = component(script, pause_secs=0.05)
     comp.bind(controller)
     run = asyncio.create_task(comp.run())
@@ -81,7 +81,7 @@ async def test_speaker_pause_forces_the_pending_translation(controller):
     await asyncio.sleep(0.1)
     assert comp._pause.armed or said(comp)           # waited, the speaker is silent: the pause timer runs
     await asyncio.sleep(0.2)
-    assert script.calls[-1] == (PAUSE, False)        # forced: no wait offered
+    assert script.calls[-1] == (PAUSE + MUST_TRANSLATE, False)   # forced: no wait offered, and told so
     assert said(comp) == [("help me.", True, False), ("", False, True)]
     run.cancel()
 
@@ -141,3 +141,26 @@ async def test_fragments_queued_during_a_call_go_in_together_without_the_asr_ful
     assert script.calls == [("我想问一下能不能改到周四上午", True)]
     assert {f.utterance_id for f in comp.downstream.frames} == {4}
     assert comp.queue.qsize() == 1 and isinstance(comp.queue.get_nowait(), UserStoppedSpeakingFrame)
+
+
+
+async def test_a_half_sentence_is_never_spoken_nor_remembered_with_an_ellipsis():
+    script = Script(translations={"我就是一个喜欢新的": "I'm just someone who likes new..."})
+    comp = component(script)
+    await comp.handle(TextFrame(text="我就是一个喜欢新的", utterance_id=1))
+    spoken = "".join(f.text for f in comp.downstream.frames)
+    assert "..." not in spoken and "likes new" in spoken
+    replies = [p.content for m in comp.translator.history for p in m.parts if isinstance(p, TextPart)]
+    assert replies and not any("..." in r or "…" in r for r in replies)   # nothing to imitate next time
+
+
+
+async def test_a_tool_call_written_out_as_text_is_never_spoken():
+    script = Script(translations={PAUSE + MUST_TRANSLATE:
+                                  "<|tool_call>call:default_api:wait{}<tool_call|> help me."})
+    comp = component(script)
+    comp._pending.append(TextFrame(text="帮我", utterance_id=1))
+    await comp._run(comp._pending[-1], PAUSE, allow_wait=False)
+    assert script.calls[-1][0].endswith("waiting is not possible this time.)")   # told it must translate
+    spoken = "".join(f.text for f in comp.downstream.frames)
+    assert "call" not in spoken and "help me." in spoken

@@ -1,6 +1,6 @@
 """STFR: slow thinker, fast responder.
 
-    user ⇄ Responder ── delegate / cancel_task / show_task / list_tasks ──► Orchestrator ──► Thinker × N
+    user ⇄ Responder ── delegate / cancel_task ──► Orchestrator ──► Thinker × N
               ▲                                                               │
               └──────────────────── task finished (into the component queue) ─┘
 
@@ -11,14 +11,21 @@ Thinker    the back agent: one instruction + the conversation so far in, one res
            (THINKER_TOOLS: the time, web search and fetch).
 Task       one delegated job: instruction, status, result, and whether the user has been told about it.
 
+Every word the user hears comes from the responder; the thinker only writes material for it. The
+responder's own story stays whole in the conversation history: what it did there goes in as tool calls,
+not text. A turn where it handed something off reads "我帮你查一下……" + delegate(instruction) -> task #n.
+
 How a result reaches the user:
-  - proactively: a task finished while nobody is speaking -> the responder gets a notice turn and says it.
-    Such a turn has no user utterance: it gets a negative utterance id, and NOTICE stands in for the user.
+  - proactively: a task finished while nobody is speaking -> a turn the responder opens itself. There is no
+    user message: the history ends with a show_task call of its own and the result, as if it had just
+    checked, and it carries on from what it told the user when it handed the task off. It may also judge
+    that now is not the moment (the conversation moved on): it calls stay_silent, nothing is said, and the
+    result waits on the board for the next turn.
   - with the next turn: every responder prompt starts with the task board (what is being looked up, results
-    not told yet, the last results told for follow-up questions), so a result that came in while someone
-    was speaking goes out with the next reply.
-The responder must sound like it looked things up itself: the board is labelled 【资料】, the notice turn's
-user text is just （用户没说话）, and the prompt forbids talking about tasks or a background.
+    not told yet, the last results told for follow-up questions), each with what the responder said when it
+    handed it off, so a result that came in while someone was speaking goes out with the next reply.
+The responder must sound like it looked things up itself: the board is labelled 【资料】, and the prompt
+forbids talking about tasks or a background.
 A result counts as reported once a reply that saw it has been generated to the end (an interrupted one
 leaves it on the board).
 
@@ -36,6 +43,7 @@ from typing import Literal
 
 from pydantic_ai import Agent, RunContext
 from pydantic_ai.messages import (
+    FunctionToolResultEvent,
     ModelMessage,
     PartDeltaEvent,
     PartStartEvent,
@@ -71,16 +79,19 @@ RESPONDER_PROMPT = """你叫 Vivian，是一个语音助手。你说的每个字
   然后用一句话告诉用户你去查了，不要编答案。
 - 每个新的需求都要单独调用一次 delegate，正在查的事不会顺带处理新需求。
   没有调用 delegate，就不能说“我帮你查”“我去算”。
-- 用户问进度时用 list_tasks / show_task 查；用户说不要了，用 cancel_task 取消。
+- 用户问进度时，看【资料】里“正在查”“刚查到”的内容回答；用户说不要了，用 cancel_task 取消。
+- 每一轮只开口一次：要调用工具，就先调用，再说一句话；不要在工具前后各说一遍。
 - 用户的话前面可能有【资料】，是系统给你的，用户看不到：
-  - “刚查到”的，合适的时候告诉用户，就像你自己查到的一样，可以说“查到了，……”。
-    挑用户最关心的具体信息说：人名、地名、时间、数字、事件，不要只给笼统的结论，可以说两三句。
+  - “刚查到”的，合适的时候告诉用户，就像你自己查到的一样，接着你当时跟用户说的那句话往下说。
+    挑用户最关心的具体信息说：人名、地名、时间、数字、事件，不要只给笼统的结论，三四句说完主要的。
   - “已经告诉过用户”的，用户追问细节时用它回答；资料里没有的，再 delegate。
   - 永远不要提“后台”“任务”“资料”“系统”，也不要说“有结果了”这种话。
 - 只有【资料】里写着的才能当作查到的结果说出来，绝对不要凭自己的记忆说“查到了”。
   用户问“查到了吗”，而【资料】里既没有结果、也没有“正在查”的事，就说还没查，然后马上 delegate。
-- 对话记录里括号里的“（用户没说话）”是系统标记，不是谁说的话，你的回复里绝对不要写。
-- 如果用户这一栏是“（用户没说话）”，说明用户没开口，是你刚查到了东西：直接自然地说出来。"""
+- 有时用户没有再说话，而你刚用 show_task 看到之前交出去的事有了结果：这是你自己要开口的一轮。
+  先看对话现在聊到哪了、你交出去时是怎么跟用户说的，然后接着那句话自然地往下说，
+  三四句口语把主要信息讲完，细节等用户问，不要从头复述资料，也不要说“有结果了”。
+  如果用户已经在聊别的、现在插话不合适，就调用 stay_silent，什么都别说，这个结果会留到合适的时候。"""
 
 THINKER_PROMPT = """你是语音助手的研究员。助手把用户想知道的事交给你查，你写一份资料给助手，助手会挑重点讲给用户听。
 - 涉及“今天”“今年”“最近”的，先用 get_current_time 确认当前时间。
@@ -89,7 +100,6 @@ THINKER_PROMPT = """你是语音助手的研究员。助手把用户想知道的
   事件经过、注意事项，有几条写几条，每条一行，用“- ”开头。不要笼统概括，不要放网址和 markdown 标题。
 - 查不到或信息互相矛盾，就照实写明，不要编。"""
 
-NOTICE = "（用户没说话）"
 # the responder promised to look something up: if it did not delegate, the component does it for it
 PROMISE = re.compile(r"(帮你|给你|我来|我去|我再|这就|马上)\S{0,2}(查|看|搜|找|算|问)|(查|搜|看|找)(一下|一查|查|看)|稍等|等我")
 AUTO_INSTRUCTION = "用户刚才说：“{text}”。结合对话记录弄清楚用户想知道什么，然后去查。"
@@ -124,6 +134,8 @@ class Task:
     started: float = field(default_factory=time.time)
     finished: float | None = None
     steps: list[dict] = field(default_factory=list)  # the thinker's tool calls, for display
+    turn_id: int | None = None  # the turn it was handed off in: what the responder told the user then
+    held: bool = False          # the responder chose not to bring it up on its own: wait for the next turn
     job: asyncio.Task | None = field(default=None, repr=False)
 
     def snapshot(self) -> dict:
@@ -171,10 +183,10 @@ class Orchestrator:
     def unreported(self) -> list[Task]:
         return [t for t in self.tasks.values() if t.status in ("done", "failed") and not t.reported]
 
-    def delegate(self, instruction: str, transcript: str) -> Task:
+    def delegate(self, instruction: str, transcript: str, turn_id: int | None = None) -> Task:
         if len(self.running()) >= self.max_tasks:
             raise TaskLimitError(f"已有 {self.max_tasks} 个任务在进行，先等一等或取消一个")
-        task = Task(id=self._next_id, instruction=instruction)
+        task = Task(id=self._next_id, instruction=instruction, turn_id=turn_id)
         self._next_id += 1
         self.tasks[task.id] = task
         task.job = asyncio.create_task(self._run(task, transcript))
@@ -219,21 +231,27 @@ class Orchestrator:
             self.cancel(task.id)
         await asyncio.gather(*jobs, return_exceptions=True)
 
-    def board(self) -> str:
+    def board(self, promised: Callable[[int | None], str] = lambda turn_id: "") -> str:
         """What the responder is shown before the user's words (never by these names, see the prompt): what is
-        being looked up, results not told yet, and the last results told, for follow-up questions."""
+        being looked up, results not told yet, and the last results told, for follow-up questions.
+        `promised(turn_id)`: what the responder told the user when it handed a task off."""
         running, unreported = self.running(), self.unreported()
         told = [t for t in self.tasks.values() if t.status == "done" and t.reported][-KEEP_REPORTED:]
         if not running and not unreported and not told:
             return ""
+
+        def said(t: Task) -> str:
+            text = promised(t.turn_id)
+            return f"（你当时跟用户说：“{text}”）" if text else ""
+
         lines = ["【资料】（用户看不到）"]
         if running:
-            lines += ["正在查："] + [f"- {t.instruction}" for t in running]
+            lines += ["正在查："] + [f"- {t.instruction}{said(t)}" for t in running]
         if unreported:
             lines.append("刚查到、还没告诉用户：")
             for t in unreported:
                 found = t.result if t.status == "done" else f"没查到（{t.error}）"
-                lines.append(f"◆ 用户想知道：{t.instruction}\n{found}")
+                lines.append(f"◆ 用户想知道：{t.instruction}{said(t)}\n{found}")
         if told:
             lines.append("已经告诉过用户（追问时用）：")
             lines += [f"◆ {t.instruction}\n{t.result}" for t in told]
@@ -268,64 +286,70 @@ class Thinker:
         return run.result.output.strip()
 
 
+@dataclass
+class TurnDeps:
+    """One responder run: the transcript (for the thinker of a task handed off), the turn, and what the
+    responder did in it, which the component writes into the conversation history afterwards."""
+    transcript: str
+    turn_id: int | None = None
+    actions: list[tuple[str, dict, str]] = field(default_factory=list)  # (tool, args, result)
+    silent: bool = False  # stay_silent was called
+
+
 class Responder:
-    """The front agent: streams what to say; its tools act on the orchestrator. The deps of a run are the
-    transcript, handed to the thinker of any task delegated during it."""
+    """The front agent: streams what to say; its tools act on the orchestrator."""
 
     def __init__(self, model: Model | None = None, system_prompt: str = RESPONDER_PROMPT):
         self.orchestrator: Orchestrator | None = None  # set by the component
-        self.agent = Agent(model=model or open_router_model(), instructions=system_prompt, deps_type=str)
+        self.agent = Agent(model=model or open_router_model(), instructions=system_prompt, deps_type=TurnDeps)
 
         # async tools: pydantic-ai runs sync ones in a worker thread, where no task can be started
         @self.agent.tool
-        async def delegate(ctx: RunContext[str], instruction: str) -> str:
+        async def delegate(ctx: RunContext[TurnDeps], instruction: str) -> str:
             """Hand slow work to the background: `instruction` must be understandable on its own."""
             try:
-                task = self.orchestrator.delegate(instruction, ctx.deps)
+                task = self.orchestrator.delegate(instruction, ctx.deps.transcript, ctx.deps.turn_id)
+                result = f"已交给后台，任务 #{task.id}"
             except TaskLimitError as e:
-                return str(e)
-            return f"已交给后台，任务 #{task.id}"
+                result = str(e)
+            ctx.deps.actions.append(("delegate", {"instruction": instruction}, result))
+            return result
 
-        @self.agent.tool_plain
-        async def cancel_task(task_id: int) -> str:
+        @self.agent.tool
+        async def cancel_task(ctx: RunContext[TurnDeps], task_id: int) -> str:
             """Cancel a background task."""
             task = self.orchestrator.cancel(task_id)
-            return task.describe() if task else f"没有任务 #{task_id}"
+            result = task.describe() if task else f"没有任务 #{task_id}"
+            ctx.deps.actions.append(("cancel_task", {"task_id": task_id}, result))
+            return result
 
-        @self.agent.tool_plain
-        async def show_task(task_id: int) -> str:
-            """Status and result of a background task."""
-            task = self.orchestrator.tasks.get(task_id)
-            return task.describe() if task else f"没有任务 #{task_id}"
+        @self.agent.tool
+        async def stay_silent(ctx: RunContext[TurnDeps]) -> str:
+            """Only in a turn you opened yourself to bring up a result: do not speak now (the conversation
+            has moved on); the result is kept for a better moment."""
+            ctx.deps.silent = True
+            return "好的，先不说，结果留着"
 
-        @self.agent.tool_plain
-        async def list_tasks() -> str:
-            """All background tasks of this conversation."""
-            return "\n".join(t.describe() for t in self.orchestrator.tasks.values()) or "没有任务"
-
-    async def stream(self, prompt: str, history: list[ModelMessage], transcript: str) -> AsyncIterator[str]:
-        """Text deltas of the reply, across tool calls (text before a tool call, and after it).
-
-        After a tool call some models start over with what they already said: that echo is not said again."""
-        said = ""      # everything yielded so far
-        echo = None    # the text of this response held back while it still repeats `said`
-        async with self.agent.run_stream_events(prompt, message_history=history or None, deps=transcript) as events:
+    async def stream(self, prompt: str | None, history: list[ModelMessage], deps: TurnDeps) -> AsyncIterator[str]:
+        """Text deltas of the reply. One utterance per turn: once something has been said, a tool call ends the
+        turn when the tool has run, so the model does not go on with a second take ("我查一下。" + delegate +
+        "我已经在查了。"). A tool called before saying anything may still be followed by what it has to say."""
+        said = False
+        # prompt None: a turn the responder opens itself, the history ends with what it just looked up
+        async with self.agent.run_stream_events(prompt, message_history=history or None, deps=deps) as events:
             async for event in events:
+                if deps.silent:
+                    return  # stay_silent: the turn ends here, whatever the model would add after it
+                if isinstance(event, FunctionToolResultEvent) and said:
+                    return  # the tool ran; what follows would only say it again
                 if isinstance(event, PartStartEvent) and isinstance(event.part, TextPart):
-                    delta, echo = event.part.content, ("" if said else None)
+                    delta = event.part.content
                 elif isinstance(event, PartDeltaEvent) and isinstance(event.delta, TextPartDelta):
                     delta = event.delta.content_delta
                 else:
                     continue
-                if echo is not None:
-                    echo += delta
-                    if said.strip().startswith(echo.strip()) or not echo.strip():
-                        continue  # still repeating (or only whitespace so far)
-                    repeated = echo.strip().startswith(said.strip())
-                    delta, echo = (echo.strip()[len(said.strip()):].lstrip() if repeated else echo), None
-                    if not delta.strip():
-                        continue
-                said += delta
+                if delta.strip():
+                    said = True
                 yield delta
 
 
@@ -416,9 +440,10 @@ class STFRComponent(PipelineComponent):
 
     async def handle(self, frame):
         if isinstance(frame, _Report):
-            if self.orchestrator.unreported() and not self._user_speaking and self._playing is None:
+            news = [t for t in self.orchestrator.unreported() if not t.held]
+            if news and not self._user_speaking and self._playing is None:
                 self._notice_id -= 1
-                await self._turn(self._notice_id, NOTICE)
+                await self._turn(self._notice_id, None, news=news)
             return
         if not isinstance(frame, TextFrame) or not frame.text.strip():
             return
@@ -438,24 +463,47 @@ class STFRComponent(PipelineComponent):
     def _transcript(self) -> str:
         lines = []
         for turn in self.context.snapshot():
-            lines.append(f"用户：{turn['user']}")
+            if turn["user"] is not None:
+                lines.append(f"用户：{turn['user']}")
             if turn["said"]:
                 lines.append(f"助手：{turn['said']}")
         return "\n".join(lines)
 
-    async def _turn(self, uid: int, text: str, frame: TextFrame | None = None):
+    def _promised(self, turn_id: int | None) -> str:
+        """What the responder told the user in the turn it handed a task off in, as heard."""
+        for turn in self.context.snapshot():
+            if turn["utterance_id"] == turn_id:
+                return turn["said"] or ""
+        return ""
+
+    def _news(self, task: Task) -> str:
+        """The result of a task, as the responder's own show_task returns it in a turn it opens itself."""
+        said = self._promised(task.turn_id)
+        head = f"#{task.id}「{task.instruction}」" + (f"（你交出去时跟用户说的是：“{said}”）" if said else "")
+        if task.status == "done":
+            return f"{head} 查到：\n{task.result}"
+        return f"{head} 没查到：{task.error}"
+
+    async def _turn(self, uid: int, text: str | None, frame: TextFrame | None = None, news: list[Task] | None = None):
+        """One responder turn: the user's (`text`), or one it opens itself to bring up `news`."""
         tag = f"[#{uid}]"
         self._turn_id = uid
         started = time.perf_counter()
-        self.context.add_user(uid, text)
+        if news:
+            # it checks the results itself, then speaks: no user message, nothing for a model to copy
+            self.context.add_notice(uid, [("show_task", {"task_id": t.id}, self._news(t)) for t in news])
+            seen = news
+        else:
+            self.context.add_user(uid, text)
+            seen = self.orchestrator.unreported()  # told with this reply, if it gets to the end
         prompt, history = self.context.prompt_and_history(uid)
-        seen = self.orchestrator.unreported()  # told with this reply, if it gets to the end
+        if prompt is not None:
+            prompt = self.orchestrator.board(self._promised) + prompt
         tasks_before = len(self.orchestrator.tasks)
-        board = self.orchestrator.board()
-        transcript = self._transcript()
+        deps = TurnDeps(transcript=self._transcript(), turn_id=uid)
         buffer, generated, is_first = "", "", True
         try:
-            async for delta in self.responder.stream(board + prompt, history, transcript):
+            async for delta in self.responder.stream(prompt, history, deps):
                 buffer += delta
                 generated += delta
                 sentence, buffer = split_sentences(buffer)
@@ -470,38 +518,53 @@ class STFRComponent(PipelineComponent):
         except Exception as e:
             self.logger.error(f"{tag} responder error: {e}")
             if frame is None:
-                return  # a notice nobody asked for: say nothing, the result stays on the board
+                self.context.drop(uid)
+                return  # a turn nobody asked for: say nothing, the result stays on the board
             generated = "不好意思，我这边出了点问题。"
             self._push(generated, uid, frame, started, is_first=is_first)
             is_first = False
         finally:
             self._turn_id = None
+            # what it did happened, even if the reply was cut off: the next turn must know
+            for tool, args, result in deps.actions:
+                self.context.add_action(uid, tool, args, result)
+        if news and deps.silent and is_first:
+            self.context.drop(uid)
+            for task in news:
+                task.held = True
+            self.logger.info(f"{tag} responder holds {len(news)} result(s) for later")
+            return
         if not is_first:
             self._push("", uid, frame, started, is_end=True)
             self._playing = uid
-        self._keep_promise(tag, text, generated, frame, delegated=len(self.orchestrator.tasks) > tasks_before)
+        self._keep_promise(tag, uid, text, generated, frame, delegated=len(self.orchestrator.tasks) > tasks_before)
         for task in seen:
             task.reported = True
         if seen:
             self.orchestrator.changed()
         generated = self._unmark(generated)
         self.context.set_generated(uid, generated.strip())
-        self.logger.info(f"{tag} responder {time.perf_counter() - started:.2f}s: {text!r} -> {generated.strip()!r}")
+        said = text if text is not None else "（主动开口）"
+        self.logger.info(f"{tag} responder {time.perf_counter() - started:.2f}s: {said!r} -> {generated.strip()!r}")
 
-    def _keep_promise(self, tag: str, text: str, generated: str, frame: TextFrame | None, delegated: bool):
+    def _keep_promise(self, tag: str, uid: int, text: str | None, generated: str, frame: TextFrame | None,
+                      delegated: bool):
         """The responder said it would look something up but called no tool, and nothing is being looked up:
-        delegate the user's words, so what it promised does happen (models skip the tool call now and then)."""
+        delegate the user's words, so what it promised does happen (models skip the tool call now and then).
+        Written into the history as if it had called delegate itself, so it knows what it handed off."""
         if frame is None or delegated or self.orchestrator.running() or not PROMISE.search(generated):
             return
+        instruction = AUTO_INSTRUCTION.format(text=text)
         try:
-            task = self.orchestrator.delegate(AUTO_INSTRUCTION.format(text=text), self._transcript())
+            task = self.orchestrator.delegate(instruction, self._transcript(), uid)
         except TaskLimitError:
             return
+        self.context.add_action(uid, "delegate", {"instruction": instruction}, f"已交给后台，任务 #{task.id}")
         self.logger.warning(f"{tag} responder promised without delegating: task #{task.id} started for it")
 
     def _unmark(self, text: str) -> str:
-        """Remove the markers of the history (（用户没说话）, the interrupted marker): models imitate them."""
-        return self.context.strip_markers(text, NOTICE)
+        """Remove history markers models copy into replies (the interrupted marker and look-alikes)."""
+        return self.context.strip_markers(text)
 
     def _push(self, text: str, uid: int, frame: TextFrame | None, started: float,
               is_first: bool = False, is_end: bool = False):
