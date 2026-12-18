@@ -30,7 +30,10 @@ class Sentence:
 
 
 class SpokenLedger:
-    def __init__(self):
+    def __init__(self, units_per_sec: float = 1.0):
+        # the transport's unit of audio per second: 1.0 when it counts seconds (websocket), bytes per second
+        # when it counts bytes (WebRTC); turns what was played into seconds for audio without its text
+        self.units_per_sec = units_per_sec
         # key 是这一轮的 utterance_id；value 是这一轮回复的各个 TTS 段（每段可能含几句），按播放顺序
         self._replies: dict[int | None, list[Sentence]] = {}
         
@@ -84,14 +87,18 @@ class SpokenLedger:
         sentences = self._replies.pop(utterance_id, [])
         complete = not interrupted
         
-        # 所有的sentence的文本都为空，说明什么也没有听到
+        # 所有的 sentence 都没有文本（VolTTS2）：不知道播的是哪段文字，只报告播了几秒
+        played_secs = None
         if sentences and all(s.text is None for s in sentences):
-            heard = None  
-        
+            heard = None
+            played = sum(s.total if complete else s.heard for s in sentences)
+            played_secs = round(played / self.units_per_sec, 3)
+
         # 至少有一个 sentence 有文本，记录每个 sentence 的文本和播放比例
         else:
             heard = [(s.text, round(s.fraction(complete), 3)) for s in sentences if s.text is not None]
-        return BotSpokeFrame(utterance_id=utterance_id, sentences=heard, interrupted=interrupted)
+        return BotSpokeFrame(utterance_id=utterance_id, sentences=heard, interrupted=interrupted,
+                             played_secs=played_secs)
 
     def interrupt(self, utterance_id: int | None) -> list[BotSpokeFrame]:
         """Everything still playing or queued was cut off. The interrupted reply is reported even if none of

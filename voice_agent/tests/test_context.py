@@ -334,31 +334,121 @@ def kinds(history):
     return out
 
 
-def test_actions_and_lookups_go_into_the_history_as_tool_calls():
+def test_actions_and_notes_go_into_the_history_where_they_happened():
     ctx = ConversationContext()
     ctx.add_user(1, "黄仁勋最近在干嘛")
     ctx.set_generated(1, "我帮你查一下。")
     ctx.add_action(1, "delegate", {"instruction": "查黄仁勋的近况"}, "已交给后台，任务 #1")
-    ctx.add_notice(-1, [("show_task", {"task_id": 1}, "查到：他在台北发布了新芯片")])
+    ctx.add_note(-1, "【后台查到的资料，用户没听到】查黄仁勋的近况：他在台北发布了新芯片")
 
-    prompt, history = ctx.prompt_and_history(-1)       # the turn it opens itself: no prompt
-    assert prompt is None
+    prompt, history = ctx.prompt_and_history(-1)       # speaking right after it: the note is the prompt
+    assert prompt.startswith("【后台查到的资料，用户没听到】")
     assert kinds(history) == [
-        "req:UserPromptPart", "bot:TextPart", "bot:ToolCallPart:delegate",
-        "req:ToolReturnPart:delegate", "bot:ToolCallPart:show_task", "req:ToolReturnPart:show_task",
+        "req:UserPromptPart", "bot:TextPart", "bot:ToolCallPart:delegate", "req:ToolReturnPart:delegate",
     ]
 
     ctx.set_generated(-1, "查到了，他在台北发布了新芯片。")
     ctx.add_user(2, "什么芯片")
     prompt, history = ctx.prompt_and_history(2)
     assert prompt == "什么芯片"
-    assert kinds(history)[-2:] == ["req:ToolReturnPart:show_task", "bot:TextPart"]
+    assert kinds(history)[-3:] == ["req:ToolReturnPart:delegate", "req:UserPromptPart", "bot:TextPart"]
+    assert history[-2].parts[-1].content.startswith("【后台查到的资料")   # the note, on the user's side
     assert [t["user"] for t in ctx.snapshot()] == ["黄仁勋最近在干嘛", None, "什么芯片"]
 
 
-def test_a_dropped_turn_leaves_no_trace():
+def test_a_note_nobody_was_told_goes_with_the_next_words_in_one_user_message():
+    ctx = ConversationContext()
+    ctx.add_user(1, "会下雪吗")
+    ctx.set_generated(1, "我去看看。")
+    ctx.add_note(-1, "【后台查到的资料，用户没听到】二月降雪概率高")   # not spoken
+    ctx.add_user(2, "还没看到吧")
+    prompt, history = ctx.prompt_and_history(2)
+    assert prompt == "【后台查到的资料，用户没听到】二月降雪概率高\n还没看到吧"   # user and assistant still alternate
+    assert kinds(history) == ["req:UserPromptPart", "bot:TextPart"]
+
+
+async def test_an_llm_error_midway_keeps_what_was_said_before_the_apology():
+    async def breaks(messages, info: AgentInfo):
+        yield "从前有座山。"
+        await asyncio.sleep(0.15)   # apart in time, as a real model streams (stream_text merges within 0.1 s)
+        yield "山里"
+        await asyncio.sleep(0.15)
+        raise RuntimeError("down")
+
+    llm = NaiveAgentComponent(model=FunctionModel(stream_function=breaks))
+    out = Collect()
+    llm.downstream = out
+    await llm.handle(TextFrame(text="讲故事", utterance_id=1))
+    assert [f.text for f in out.frames] == ["从前有座山。", "不好意思，系统出了点毛病,再见。"]
+    assert llm.context.snapshot()[-1]["generated"] == "从前有座山。不好意思，系统出了点毛病,再见。"
+
+
+# ---- a '.' inside a number or a name is not the end of a sentence
+
+def test_split_sentences_keeps_decimals_and_names_whole():
+    from app.plugins.llm.naive_agent import split_sentences as split_stream
+    from app.context.conversation import split_sentences
+    assert split_stream("圆周率是3.") == ("", "圆周率是3.")               # may be 3.14: wait for more
+    assert split_stream("圆周率是3.14159，还有") == ("", "圆周率是3.14159，还有")
+    assert split_stream("see example.com for") == ("", "see example.com for")
+    assert split_stream("Revenue was 3.5 billion. Next") == ("Revenue was 3.5 billion.", " Next")
+    assert split_sentences("圆周率是3.14。官网是example.com。") == ["圆周率是3.14。", "官网是example.com。"]
+
+
+async def test_a_number_streamed_across_the_point_is_sent_whole():
+    async def stream(messages, info: AgentInfo):
+        for piece in ("圆周率大约是3.", "14159，", "很长的数字。"):
+            yield piece
+            await asyncio.sleep(0.15)   # apart in time, as a real model streams
+
+    llm = NaiveAgentComponent(model=FunctionModel(stream_function=stream))
+    out = Collect()
+    llm.downstream = out
+    await llm.handle(TextFrame(text="圆周率是多少", utterance_id=1))
+    assert [f.text for f in out.frames if f.text] == ["圆周率大约是3.14159，很长的数字。"]
+
+
+
+# ---- VolTTS2: the audio does not say which text it is; what was heard comes from the seconds played
+
+def test_ledger_reports_seconds_played_for_audio_without_its_text():
+    ledger = SpokenLedger(units_per_sec=96000)          # WebRTC: bytes of 48 kHz 16-bit mono
+    seg = ledger.add(1, 96000 * 4)                      # 4 s of VolTTS2 audio, no sentence marks
+    seg.heard = 96000 * 1.5                             # 1.5 s of it played
+    frame = ledger.interrupt(1)[0]
+    assert frame.sentences is None and frame.played_secs == 1.5
+
+
+def test_a_voltts2_reply_cut_off_keeps_what_fits_in_the_seconds_played():
+    ctx = ConversationContext()
+    ctx.add_user(1, "讲个故事")
+    ctx.set_generated(1, "从前有座山。山里有座庙。庙里有个老和尚。")     # 6 + 6 + 8 characters
+    ctx.set_spoken(BotSpokeFrame(utterance_id=1, sentences=None, interrupted=True, played_secs=3.0))
+    assert ctx.snapshot()[0]["heard"] == "从前有座山。山里有座庙。"          # 3 s x 4.5 = 13.5 characters
+
+
+def test_a_voltts2_reply_cut_in_a_long_sentence_keeps_the_clauses_heard():
+    """The screenshot: one long sentence, cut in the middle. Whole sentences would keep nothing."""
+    reply = ("看到了，刚才在跟你聊，这个模型能让你像玩游戏一样用WASD键控制移动，还能用鼠标看不同视角，"
+             "而且支持拖拽来控制物体的运动轨迹。不过它目前还是预览版。")
+    ctx = ConversationContext()
+    ctx.add_user(1, "看到了吗")
+    ctx.set_generated(1, reply)
+    ctx.set_spoken(BotSpokeFrame(utterance_id=1, sentences=None, interrupted=True, played_secs=8.0))
+    assert ctx.snapshot()[0]["heard"] == "看到了，刚才在跟你聊，这个模型能让你像玩游戏一样用WASD键控制移动，"
+
+
+def test_a_voltts2_reply_cut_before_its_first_clause_leaves_nothing_heard():
+    ctx = ConversationContext()
+    ctx.add_user(1, "最近有什么消息")
+    ctx.set_generated(1, "Anthropic计划融资一百七十亿美元买芯片。")
+    ctx.set_spoken(BotSpokeFrame(utterance_id=1, sentences=None, interrupted=True, played_secs=1.0))
+    assert ctx.snapshot()[0]["said"] is None                                # no bot message to imitate
+
+
+def test_a_voltts2_reply_played_to_the_end_keeps_the_whole_text():
     ctx = ConversationContext()
     ctx.add_user(1, "你好")
-    ctx.add_notice(-1, [("show_task", {"task_id": 1}, "查到：…")])
-    ctx.drop(-1)
-    assert [t["utterance_id"] for t in ctx.snapshot()] == [1]
+    ctx.set_generated(1, "你好呀。")
+    ctx.set_spoken(BotSpokeFrame(utterance_id=1, sentences=None, played_secs=0.5))
+    assert ctx.snapshot()[0]["said"] == "你好呀。"

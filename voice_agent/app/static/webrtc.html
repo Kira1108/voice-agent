@@ -80,6 +80,9 @@
 
   .chat { flex: 1; min-height: 0; overflow: auto; padding: 16px 18px; display: flex; flex-direction: column; gap: 12px; }
   .chat .empty { margin: auto; color: var(--muted); font-size: 13px; text-align: center; }
+  .notice.system { max-width: 86%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block;
+                   font-weight: 400; color: var(--ink-2); }
+  .notice.system b { color: var(--think); font-weight: 600; margin-right: 4px; }
   .notice { align-self: center; display: inline-flex; align-items: center; gap: 6px; padding: 3px 12px; border-radius: 999px;
             background: rgb(106 79 201 / .08); color: var(--think); font-size: 12px; font-weight: 500; }
   .notice::before { content: ""; width: 6px; height: 6px; border-radius: 2px; background: var(--think); }
@@ -379,9 +382,14 @@ function renderConversation(turns) {
   chat.innerHTML = "";
   if (!turns.length) chat.append(el("div", "empty", "开始聊天后，这里显示对话历史。"));
   turns.forEach((t, i) => {
-    if (t.utterance_id < 0) {
-      // a turn the assistant opened itself (a background result came in): nobody spoke, so no user bubble
-      chat.append(el("div", "notice", "查到了，助手主动开口"));
+    if (t.user == null) {
+      // a note (a background result): nobody spoke; the assistant may speak after it, or not
+      const note = el("div", "notice system");
+      const text = (t.note || "").replace(/^【后台查到的资料，用户没听到】/, "");
+      note.title = text;
+      note.append(el("b", null, "后台返回"), " " + (text.length > 60 ? text.slice(0, 60) + "…" : text));
+      chat.append(note);
+      if (!t.generated && !t.said) return;   // it chose not to speak: no assistant bubble
     } else {
       const user = el("div", "msg user", t.user);
       // the LLM gets an unanswered turn together with the next one, as one user message

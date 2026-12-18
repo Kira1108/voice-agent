@@ -48,12 +48,15 @@ class BotSpokeFrame(EventFrame):
 
     `sentences` lists each sentence of the reply with how much of its audio was played (1.0 = all of it,
     0.0 = none), in order. None when the transport could not tell which text the audio was (a TTS that does
-    not mark sentence starts); an empty list when nothing was played at all.
+    not mark sentence starts, i.e. VolTTS2); an empty list when nothing was played at all.
+    `played_secs`: with `sentences` None, how many seconds of the reply were played, so the heard text can
+    still be estimated from the reading speed.
     """
     event_type: Literal["bot_spoke"] = Field(default="bot_spoke", description = "type of the event frame")
     utterance_id: Optional[int] = Field(default=None, description="utterance this reply answers")
     sentences: Optional[list[tuple[str, float]]] = Field(default=None, description="(sentence, fraction played)")
     interrupted: bool = Field(default=False, description="cut off before the end")
+    played_secs: Optional[float] = Field(default=None, description="seconds played, when sentences is None")
 
 
 class UserStartedSpeakingFrame(EventFrame):

@@ -21,10 +21,11 @@ Rules:
   - at most `max_turns` turns are kept
 
 Besides what was said, a turn can carry what the bot did (STFRComponent): `actions` it took after speaking
-(handing a task to the background, cancelling one), and, for a turn the bot opened on its own, the `lookups`
-it made before speaking (checking a task's result). They go into the history as tool calls and tool results,
-the model's own format for things done rather than said: the next turn knows what it promised and handed
-off, and there is no text marker to copy into a reply.
+(handing a task to the background, cancelling one), as tool calls and their results, the model's own format
+for things done rather than said. And something can come in that nobody said: a `note` turn (the result of a
+background task, tagged as such), kept where it arrived, on the user's side of the conversation like what the
+user says (every chat template knows that role). It is not the bot's: what the user has been told of it is
+only what the bot said after it. The bot may speak in that turn, unprompted.
 """
 from dataclasses import dataclass, field
 import re
@@ -46,6 +47,21 @@ from app.frame.base import _join_text
 logger = _logger.bind(component="Context")
 
 FULLY_HEARD = 0.999  # float slack: a sentence played to its last chunk
+# reading speed, for a reply whose audio does not say which text it is (VolTTS2): what was heard of it is
+# estimated from the seconds played; an estimate, off by a few characters, then cut to whole sentences
+CHARS_PER_SEC = 4.5
+# the estimate keeps whole clauses, not whole sentences: a long sentence would otherwise drop everything
+_CLAUSE = re.compile(r"[^，,、；;：:。！？!?\n]*[，,、；;：:。！？!?\n]+[”’」』）)】\]》\"']*|[^，,、；;：:。！？!?\n]+$")
+
+
+def heard_by_time(text: str, played_secs: float, chars_per_sec: float = CHARS_PER_SEC) -> str:
+    """What of `text` fits in `played_secs` of speech: the whole clauses read within that time."""
+    budget, heard = played_secs * chars_per_sec, ""
+    for clause in _CLAUSE.findall(text):
+        if len(heard) + len(clause) > budget:
+            break
+        heard += clause
+    return heard.strip()
 
 # history markers in brackets, as models copy them into replies: whatever the marker is configured to now,
 # they also come up with the old wording or their own (（被打断）, (被打断了), （用户没说话）, (interrupted))
@@ -60,7 +76,12 @@ def strip_markers(text: str, *markers: str) -> str:
             text = text.replace(marker, "")
     return _MARKER_LIKE.sub("", text)
 # a sentence: up to an end mark, with the closing quotes / brackets that follow it
-_SENTENCE = re.compile(r"[^。！？!?.\n]*[。！？!?.\n]+[”’」』）)】\]》\"']*|[^。！？!?.\n]+$")
+# a '.' between letters or digits ("3.14", "example.com") does not end a sentence
+_SENTENCE = re.compile(
+    r"(?:[^。！？!?.\n]|\.(?=[A-Za-z0-9]))*"
+    r"(?:[。！？!?\n]|\.(?![A-Za-z0-9]))+[”’」』）)】\]》\"']*"
+    r"|(?:[^。！？!?.\n]|\.(?=[A-Za-z0-9]))+$"
+)
 
 
 def split_sentences(text: str) -> list[str]:
@@ -86,13 +107,13 @@ class Action:
 @dataclass
 class ContextTurn:
     utterance_id: int | None
-    user: str | None              # None: the bot spoke on its own (after `lookups`), nobody said anything
+    user: str | None              # None: a note turn, nobody said anything (the bot may speak after it)
     assistant: str | None = None  # what the bot said: provisional (generated) until the transport reports
     reported: bool = False        # assistant is what the transport says was heard
     interrupted: bool = False
     generated: str | None = None  # the whole reply the LLM generated, heard or not (for display)
     actions: list[Action] = field(default_factory=list)  # done after speaking
-    lookups: list[Action] = field(default_factory=list)  # done before speaking, in a turn the bot opened
+    note: str | None = None       # a note turn: what came in (e.g. a background result), tagged as such
 
     @property
     def answered(self) -> bool:
@@ -153,11 +174,10 @@ class ConversationContext:
         del self.turns[:-self.max_turns]
         self._publish()
 
-    def add_notice(self, utterance_id: int | None, lookups: list[tuple[str, dict, str]]):
-        """A turn the bot opens on its own: it looked things up (tool, args, result), then speaks."""
-        turn = ContextTurn(utterance_id, None)
-        turn.lookups = [Action(tool, args, result, f"ctx_{utterance_id}_l{i}") for i, (tool, args, result) in enumerate(lookups)]
-        self.turns.append(turn)
+    def add_note(self, utterance_id: int | None, text: str):
+        """Something came in that nobody said (a background result): a note where it arrived, on the user's
+        side. The bot may then speak in this turn (set_generated with the same id), or not."""
+        self.turns.append(ContextTurn(utterance_id, None, note=text))
         del self.turns[:-self.max_turns]
         self._publish()
 
@@ -168,13 +188,6 @@ class ConversationContext:
             return
         turn.actions.append(Action(tool, args, result, f"ctx_{utterance_id}_a{len(turn.actions)}"))
         self._publish()
-
-    def drop(self, utterance_id: int | None):
-        """Forget a turn, e.g. one the bot opened and then decided to stay silent in."""
-        turn = self._find(utterance_id)
-        if turn is not None:
-            self.turns.remove(turn)
-            self._publish()
 
     def set_generated(self, utterance_id: int | None, text: str):
         """The LLM finished the reply: provisional until the transport reports what was heard."""
@@ -193,12 +206,15 @@ class ConversationContext:
         turn.reported = True
         turn.interrupted = frame.interrupted
         if frame.sentences is None:
-            pass  # the transport could not tell which text was played: keep the generated one
+            # the transport could not tell which text was played (VolTTS2): when cut off, estimate it from
+            # the seconds played; otherwise (or without a generated reply yet) keep the generated text
+            if frame.interrupted and frame.played_secs is not None and turn.generated:
+                turn.assistant = heard_by_time(turn.generated, frame.played_secs)
         else:
             turn.assistant = self._heard_text(frame.sentences)
         if frame.interrupted:
             done = sum(1 for _, f in frame.sentences or [] if f >= FULLY_HEARD)
-            total = len(frame.sentences) if frame.sentences is not None else "?"
+            total = len(frame.sentences) if frame.sentences is not None else f"? ({frame.played_secs}s played)"
             logger.info(f"[#{frame.utterance_id}] reply cut off, heard {done}/{total} sentence(s): {turn.assistant!r}")
         self._publish()
 
@@ -249,7 +265,7 @@ class ConversationContext:
                 "reported": t.reported,
                 "interrupted": t.interrupted,
                 "actions": [{"tool": a.tool, "args": a.args, "result": a.result} for a in t.actions],
-                "lookups": [{"tool": a.tool, "args": a.args, "result": a.result} for a in t.lookups],
+                "note": t.note,
             }
             for t in self.turns
         ]
@@ -264,63 +280,36 @@ class ConversationContext:
             text += self.interrupted_marker
         return text
 
-    def prompt_and_history(self, utterance_id: int | None) -> tuple[str | None, list[ModelMessage]]:
+    def prompt_and_history(self, utterance_id: int | None) -> tuple[str, list[ModelMessage]]:
         """For the turn `utterance_id`: the user prompt and the pydantic-ai history before it.
 
         User turns left unanswered just before it are part of the prompt, so user and assistant alternate.
+        Notes count as user turns: what came in, on the user's side, merged with what the user said around it.
         Actions are tool calls at the end of the bot's message, their results at the start of what follows.
-        For a turn the bot opened on its own the prompt is None: the history ends with the results of its
-        lookups, and the model carries on from there.
         """
         index = next((i for i in range(len(self.turns) - 1, -1, -1)
                       if self.turns[i].utterance_id == utterance_id), None)
         if index is None:
             raise KeyError(f"turn #{utterance_id} is not in the context: add_user() first")
         history: list[ModelMessage] = []
-        pending: list[str] = []            # user turns since the last thing the user heard from the bot
-        returns: list[ToolReturnPart] = []  # results of the last tool calls, opening the next request
-
-        def request(*parts):
-            nonlocal returns
-            history.append(ModelRequest(parts=[*returns, *parts]))
-            returns = []
+        parts: list = []         # the request being built: tool results, then the user's side
+        pending: list[str] = []  # user turns and notes since the last thing the user heard from the bot
 
         for i, turn in enumerate(self.turns[:index + 1]):
-            current = i == index
-            if turn.user is not None:
-                pending.append(turn.user)
-                if current:
-                    break
-            else:
-                # the bot looked something up, unprompted: a tool call of its own, after its last message
-                calls = [a.call() for a in turn.lookups]
-                if pending:
-                    request(UserPromptPart("\n".join(pending)))
-                    pending = []
-                    history.append(ModelResponse(parts=calls))
-                elif not returns and history and isinstance(history[-1], ModelResponse):
-                    history[-1] = ModelResponse(parts=[*history[-1].parts, *calls])
-                else:
-                    if returns:
-                        request()
-                    history.append(ModelResponse(parts=calls))
-                returns = [a.returned() for a in turn.lookups]
-                if current:
-                    request()
-                    return None, history
+            pending.append(turn.user if turn.user is not None else turn.note or "")
+            if i == index:
+                break
             said = self._said(turn)
             calls = [a.call() for a in turn.actions]
             if not said and not calls:
                 continue
-            if turn.user is not None:
-                request(UserPromptPart("\n".join(pending)))
-                pending = []
-            else:
-                request()  # the results of its lookups, then what it said
+            parts.append(UserPromptPart("\n".join(pending)))
+            pending = []
+            history.append(ModelRequest(parts=parts))
             history.append(ModelResponse(parts=([TextPart(said)] if said else []) + calls))
-            returns = [a.returned() for a in turn.actions]
-        if returns:
-            request()
+            parts = [a.returned() for a in turn.actions]
+        if parts:
+            history.append(ModelRequest(parts=parts))
         return "\n".join(pending), history
 
     def transcript(self) -> str:
@@ -330,7 +319,8 @@ class ConversationContext:
             tag = f"[#{turn.utterance_id}]"
             if turn.user is not None:
                 lines.append(f"{tag} user: {turn.user}")
-            lines += [f"{tag} bot looked up: {a.tool}({a.args})" for a in turn.lookups]
+            if turn.note is not None:
+                lines.append(f"{tag} note: {turn.note}")
             said = self._said(turn)
             if said:
                 state = "heard" if turn.reported else "generated"
