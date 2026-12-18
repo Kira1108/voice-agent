@@ -106,6 +106,22 @@ class Action:
 
 @dataclass
 class ContextTurn:
+    """
+    一个对话轮次 (turn)：
+    1. user：用户说的话。LLM 组件收到 TextFrame 时调用 add_user 写入（何时成为一轮由 aggregator 决定）；
+       思考中被打断、重新打开的一轮会替换上一轮。None 表示这是 note 轮。
+    2. generated：LLM 生成完的全文（仅展示用），生成完时写入，同时 assistant 先临时等于它；
+       生成途中被打断则不写。
+    3. assistant / reported：transport 报告播放结果后，assistant 改为用户实际听到的部分，reported 置 True。
+       VolTTS2 不知道播的是哪段文字：播完保留全文，被打断按播放秒数估算。
+    4. interrupted：这一轮回复是否被打断。
+    5. actions：这一轮说完话之后，bot 通过工具做的事（委派、取消任务），历史里排在回复文字之后。
+    6. note：后台任务的结果（带标签），没人说的话；历史里当作用户一侧的消息，与前后未回应的用户话合并。
+
+    answered：assistant 非空，即下一轮的历史里有这条 bot 消息（临时的生成内容或实际听到的部分）。
+    """
+
+    
     utterance_id: int | None
     user: str | None              # None: a note turn, nobody said anything (the bot may speak after it)
     assistant: str | None = None  # what the bot said: provisional (generated) until the transport reports
