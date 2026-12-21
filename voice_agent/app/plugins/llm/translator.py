@@ -1,9 +1,10 @@
+import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import AsyncIterator
 
 from pydantic_ai import Agent
-from pydantic_ai.messages import ModelMessage, ModelRequest, UserPromptPart
+from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart, UserPromptPart
 from pydantic_ai.models import Model
 from pydantic_ai.output import ToolOutput
 
@@ -91,9 +92,40 @@ over. For every new fragment, decide one of two things:
 Be fast. Like a real interpreter, start as soon as there is a meaningful chunk, even half a sentence;
 do not wait for whole sentences. Every wait delays the listener.
 
+When you translate half a sentence, just stop where the Chinese stops: never add "..." or "…" to show it
+is unfinished. The rest follows in the next fragment, and you go on from there.
+
 A message "（停顿）" means the speaker has stopped for now: translate everything still untranslated.
 """
 PAUSE = "（停顿）"  # sent when the speaker stops after a fragment the interpreter waited on
+
+
+# never to be spoken, nor kept in the history (where the model would learn to write it):
+#   - an ellipsis marking a half-translated sentence: read out, it sounds like the interpreter got stuck
+#   - a tool call written out as text: when it must translate, the model still wants to `wait` and,
+#     without the tool, some (Gemma) write the call instead, e.g. <|tool_call>call:default_api:wait{}<tool_call|>
+_ELLIPSIS = re.compile(
+    r"\s*(?:\.{2,}|…+|。{2,})"
+    r"|<\|?/?tool_call\|?>|</?call[^>]*>|_?call:\s*(?:default_api:)?\w+\s*\{[^}]*\}",
+    re.IGNORECASE,
+)
+# appended to the fragment when the interpreter must translate: without it, it still tries to wait
+MUST_TRANSLATE = "\n\n(Translate everything untranslated now: waiting is not possible this time.)"
+
+
+def _strip_ellipsis(text: str) -> str:
+    return _ELLIPSIS.sub("", text)
+
+
+def _without_ellipsis(messages: list[ModelMessage]) -> list[ModelMessage]:
+    """The history with the ellipses taken out of the interpreter's own translations."""
+    cleaned = []
+    for m in messages:
+        if isinstance(m, ModelResponse) and any(isinstance(p, TextPart) and _ELLIPSIS.search(p.content) for p in m.parts):
+            m = replace(m, parts=[replace(p, content=_strip_ellipsis(p.content)) if isinstance(p, TextPart) else p
+                                  for p in m.parts])
+        cleaned.append(m)
+    return cleaned
 
 
 def _fragment_text(text: str) -> str:
@@ -134,6 +166,8 @@ class SimulTranslator:
     async def stream(self, text: str, allow_wait: bool = True) -> AsyncIterator[str | Wait]:
         """Yields the translation as text deltas, or a single Wait. allow_wait=False must translate."""
         kwargs = {} if allow_wait else {"output_type": str}
+        if not allow_wait:
+            text += MUST_TRANSLATE
         async with self.agent.run_stream(text, message_history=self.history or None, **kwargs) as result:
             sent = ""
             async for output in result.stream_output(debounce_by=None):
@@ -144,7 +178,7 @@ class SimulTranslator:
             if isinstance(output, str) and output.startswith(sent) and len(output) > len(sent):
                 yield output[len(sent):]
             # recorded before a Wait is handed out: the caller stops reading at it
-            self.history = _trim(result.all_messages(), self.max_turns)
+            self.history = _trim(_without_ellipsis(result.all_messages()), self.max_turns)
         if isinstance(output, Wait):
             yield output
 
@@ -242,9 +276,11 @@ class SimulTranslatorComponent(PipelineComponent):
                 buffer += delta
                 translated += delta
                 sentence, buffer = split_sentences(buffer)
-                if sentence:
+                sentence = _strip_ellipsis(sentence)
+                if sentence.strip():
                     self._push_text(sentence, frame, started, is_first=is_first)
                     is_first = False
+            buffer = _strip_ellipsis(buffer)
             if buffer.strip():
                 self._push_text(buffer.strip(), frame, started, is_first=is_first)
                 is_first = False
@@ -256,7 +292,7 @@ class SimulTranslatorComponent(PipelineComponent):
         if is_first:
             return  # nothing was said: no reply to close
         self._push_text("", frame, started, is_end=True)
-        self.logger.info(f"{tag} LLM {time.perf_counter() - started:.2f}s: {source!r} -> {translated.strip()!r}")
+        self.logger.info(f"{tag} LLM {time.perf_counter() - started:.2f}s: {source!r} -> {_strip_ellipsis(translated).strip()!r}")
 
     def _push_text(self, text: str, frame: TextFrame, started: float, is_first: bool = False, is_end: bool = False):
         if is_first:

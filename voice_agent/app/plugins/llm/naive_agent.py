@@ -23,9 +23,22 @@ CLOSING_MARKS = "\"'”’」』）)】]》>"
 MIN_SENTENCE_LEN = 3
 
 
+def _ends_sentence(buffer: str, i: int) -> bool:
+    """Whether buffer[i], a sentence end mark, ends a sentence. A '.' only does when what follows it is not a
+    letter or digit: "3.14" and "example.com" stay whole. A '.' at the very end of the buffer waits for the
+    next character ("3." may be "3.5"); the end of the stream sends whatever is left anyway."""
+    if buffer[i] != ".":
+        return True
+    if i + 1 >= len(buffer):
+        return False
+    following = buffer[i + 1]
+    return not (following.isascii() and following.isalnum())
+
+
 def split_sentences(buffer: str) -> tuple[str, str]:
     """Returns (text to send, rest): everything up to the last sentence end, unless it is too short."""
-    last = max(buffer.rfind(c) for c in SENTENCE_ENDS)
+    last = next((i for i in range(len(buffer) - 1, -1, -1)
+                 if buffer[i] in SENTENCE_ENDS and _ends_sentence(buffer, i)), -1)
     if last == -1:
         return "", buffer
     while last + 1 < len(buffer) and buffer[last + 1] in CLOSING_MARKS:
@@ -131,6 +144,7 @@ class NaiveAgentComponent(PipelineComponent):
         started = time.perf_counter()
         buffer = ""  # local, so an aborted turn leaves nothing behind
         generated = ""
+        spoken = ""  # what was sent to the TTS so far
 
         if self.context is None:
             stream = self.runner.stream(frame.text)
@@ -151,6 +165,7 @@ class NaiveAgentComponent(PipelineComponent):
                 sentence = self._unmark(sentence)
                 if sentence.strip():
                     self._push_text(sentence, frame, tag, started, is_first=is_first)
+                    spoken += sentence
                     is_first = False
 
             buffer = self._unmark(buffer)
@@ -161,8 +176,10 @@ class NaiveAgentComponent(PipelineComponent):
             self._push_text("", frame, tag, started, is_first=is_first, is_end=True)
                 
         except Exception as e:
-            generated = "不好意思，系统出了点毛病,再见。"
-            self._push_text(generated, frame, tag, started, is_first=is_first, is_end=True)
+            apology = "不好意思，系统出了点毛病,再见。"
+            self._push_text(apology, frame, tag, started, is_first=is_first, is_end=True)
+            # what the user hears: the sentences already sent, then the apology (not the rest of the reply)
+            generated = spoken + apology
             self.logger.error(f"{tag} LLM error: {e}")
 
         # provisional: replaced by what the transport reports as heard (an interrupt never gets here)

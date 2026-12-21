@@ -231,7 +231,8 @@ class WebRTCOutput(PipelineComponent):
         self.recorder = recorder
         self.events = DataChannelSender()
         self.track = BotAudioTrack(on_start=self._on_play_start, on_end=self._on_play_end)
-        self.spoken = SpokenLedger()  # what of each reply has been played, for the conversation context
+        # what of each reply has been played, for the conversation context; counted in bytes of 16-bit mono
+        self.spoken = SpokenLedger(units_per_sec=2 * WEBRTC_RATE)
         self._resampler: StreamResampler | None = None
         self._resampler_key: tuple | None = None
 

@@ -51,8 +51,8 @@ def chatbot_components():
         TencentSTTComponent(),
         BargeInAggregator(),
         NaiveAgentComponent(model=local_llm_model()),
-        VolTTSComponent(VolTTS(speaker="S_1oFofbRk2")),  # cloned voice (seed-icl-2.0)
-        # VolTTS2Component(VolTTS2(speaker = "S_NaSofbRk2")),
+        # VolTTSComponent(VolTTS(speaker="S_1oFofbRk2")),  # cloned voice (seed-icl-2.0)
+        VolTTS2Component(VolTTS2(speaker = "zh_female_vv_uranus_bigtts")),
     ]
 
 
@@ -81,7 +81,7 @@ def stfr_components():
         TencentSTTComponent(),
         BargeInAggregator(),
         STFRComponent(model=local_llm_model(), thinker_model=local_llm_model()),
-        VolTTSComponent(VolTTS(speaker="S_1oFofbRk2")),
+        VolTTS2Component(VolTTS2(speaker="zh_female_vv_uranus_bigtts")),  # cloned voice: VolTTS2 picks seed-icl-2.0
     ]
 
 
