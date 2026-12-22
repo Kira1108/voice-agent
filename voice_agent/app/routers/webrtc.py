@@ -2,7 +2,7 @@
 
     GET  /webrtc                   the page (mic in, bot audio out, live two-track timeline)
     POST /webrtc/{agent}/offer     {"sdp", "type"} -> answer; agent is a key of AGENTS ("chatbot",
-                                   "simple_chat", "translator", "stfr", "realtime"); the session runs until either side hangs up
+                                   "simple_chat", "translator", "stfr", "realtime", "bailian_chat"); the session runs until either side hangs up
 
 The pipelines are the same as the websocket routes'; only the transport differs.
 """
@@ -27,6 +27,7 @@ from app.plugins.llm.qwen_realtime import QwenRealtimeComponent
 from app.plugins.llm.stfr import STFRComponent
 from app.plugins.llm.translator import SimulTranslatorComponent
 from app.plugins.stt.component import Qwen3STTComponent, TencentSTTComponent
+from app.plugins.tts.bailian_tts import BailianTTS
 from app.plugins.tts.component import VolTTS2Component, VolTTSComponent
 from app.plugins.tts.vol_tts import VolTTS
 from app.plugins.turn import BargeInAggregator
@@ -53,6 +54,16 @@ def chatbot_components():
         NaiveAgentComponent(model=local_llm_model()),
         # VolTTSComponent(VolTTS(speaker="S_1oFofbRk2")),  # cloned voice (seed-icl-2.0)
         VolTTS2Component(VolTTS2(speaker = "zh_female_vv_uranus_bigtts")),
+    ]
+
+
+def bailian_chat_components():
+    """chatbot, with the Bailian TTS (app/plugins/tts/bailian_tts.py): sentence by sentence, like VolTTS."""
+    return [
+        TencentSTTComponent(),
+        BargeInAggregator(),
+        NaiveAgentComponent(model=local_llm_model()),
+        VolTTSComponent(BailianTTS(model="qwen-audio-3.1-tts-flash", voice="longanhuan_v3.1")),
     ]
 
 
@@ -96,6 +107,7 @@ AGENTS = {
     "simple_chat": simple_chat_components,
     "stfr": stfr_components,
     "realtime": realtime_components,
+    "bailian_chat": bailian_chat_components,
 }
 
 # live sessions, so they are not garbage collected mid-call and can be closed on shutdown

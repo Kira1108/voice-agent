@@ -108,7 +108,7 @@ export TENCENT_ASR_APPID="你的腾讯云 App ID"
 # 快答慢想、端到端语音的搜索和读网页需要
 export DEEPSEEK_API_KEY="你的 DeepSeek API Key"
 
-# 体验端到端语音（realtime 模式）时需要；QWEN_REALTIME_URL 可选，用来换接入地址或模型
+# 端到端语音（realtime 模式）和百炼 TTS（BailianTTS）需要；QWEN_REALTIME_URL 可选，用来换 realtime 的接入地址或模型
 export DASHSCOPE_API_KEY="你的百炼 API Key"
 ```
 

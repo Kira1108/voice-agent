@@ -254,6 +254,7 @@
         <option value="translator">实时翻译（中 → 英）</option>
         <option value="stfr">快答慢想（后台任务）</option>
         <option value="realtime">端到端语音模型（Qwen Realtime）</option>
+        <option value="bailian_chat">聊天（百炼语音合成）</option>
       </select>
     </label>
     <button id="call" type="button">开始通话</button>
@@ -328,6 +329,7 @@ const MODES = {
   simple_chat: { title: "本地聊天", subtitle: "WEBRTC · MLX GEMMA 4 E2B", bot: "助手", reply: "回答", history: true },
   translator: { title: "实时翻译", subtitle: "WEBRTC · 中 → 英", bot: "译文", reply: "翻译", history: false },
   stfr: { title: "快答慢想", subtitle: "WEBRTC · FAST RESPONDER · SLOW THINKER", bot: "助手", reply: "回答", history: true, tasks: true },
+  bailian_chat: { title: "语音助手", subtitle: "WEBRTC · CHATBOT · 百炼 TTS", bot: "助手", reply: "回答", history: true },
   realtime: { title: "端到端语音", subtitle: "WEBRTC · QWEN AUDIO REALTIME", bot: "助手", reply: "回答", history: true },
 };
 const mode = () => MODES[$("mode").value];
