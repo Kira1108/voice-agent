@@ -21,7 +21,7 @@ transport 靠 `is_first` 知道 bot 开始说话，靠空的 `is_end` 帧知道�
 
 | 组件 | 后端 | 合成方式 |
 |---|---|---|
-| `Qwen3TTSComponent` / `VolTTSComponent` | 本地 Qwen3 / 火山 HTTP（`VolTTS`） | **一句一合成**：LLM 每吐一句就单独请求一次，合成完再处理下一句。每句的第一块音频带上这句的文字（`AudioFrame.text`），供对话上下文判断用户听到了哪几句 |
+| `Qwen3TTSComponent` / `VolTTSComponent` | 本地 Qwen3 / 火山 HTTP（`VolTTS`）/ 百炼 WebSocket（`BailianTTS`） | **一句一合成**：LLM 每吐一句就单独请求一次，合成完再处理下一句。每句的第一块音频带上这句的文字（`AudioFrame.text`），供对话上下文判断用户听到了哪几句 |
 | `VolTTS2Component` | 火山双向 WebSocket（`VolTTS2`） | **一轮一会话**：整轮回复的文字陆续送进同一个 session，音频边合成边流出来。语调更连贯，首包更快；但音频不标句子 |
 
 下面讲 `VolTTS2Component` 的设计，也就是上图的四部分。
@@ -71,7 +71,8 @@ Reply 把两个世界接起来：火山只认 `session_id`，下游只认 `utter
 ## 选哪个
 
 - 想要语调连贯、首包快：`VolTTS2Component`。
-- 想让对话上下文精确到"用户听到了哪几句"：`VolTTSComponent`，因为它每句都标了文字；用 `VolTTS2` 时，被打断的回复只能保留生成的全文，再加上被打断的标记（见 `app/context/README.md`）。
+- 想让对话上下文精确到"用户听到了哪几句"：`VolTTSComponent`，因为它每句都标了文字；用 `VolTTS2` 时，被打断的回复只能按播放秒数估算听到了多少（见 `app/context/README.md`）。
+- 用百炼：`VolTTSComponent(BailianTTS(model=..., voice=...))`，同样每句标文字。首包比火山慢：开任务约 0.4 秒，合成到第一块音频约 0.9 ~ 1.4 秒（火山整体约 0.3 秒）。
 
 复刻音色（`S_` 开头）直接传给 `speaker`，两个 TTS 都会自动选用 `seed-icl-2.0` 资源。
 
@@ -83,4 +84,5 @@ Reply 把两个世界接起来：火山只认 `session_id`，下游只认 `utter
 | `vol_tts2.py` | 火山双向 WebSocket 客户端：长连接、session 的开启 / 结束 / 取消、按 `session_id` 分发帧 |
 | `volc_protocol.py` | 火山 V3 二进制协议的编解码 |
 | `vol_tts.py` | 火山 HTTP 流式合成，一句一请求 |
+| `bailian_tts.py` | 百炼双工 WebSocket（`qwen-audio-3.1-tts-flash`、`cosyvoice-v3` 等）：一条长连接，一句一个任务；一句中途被放弃就换新连接（服务端取消不了，旧音频会继续发） |
 | `qwen3_tts.py` | 本地 Qwen3 TTS（MLX），模型全进程共享 |
