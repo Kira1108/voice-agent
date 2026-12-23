@@ -46,6 +46,7 @@ from app.transport.spoken import Sentence, SpokenLedger
 INPUT_RATE = 16000   # what the pipeline expects from the transport
 WEBRTC_RATE = 48000  # what Opus runs at
 PTIME = 0.02         # one outgoing audio frame: 20 ms
+FADE_SECS = 0.2      # how long an interrupted reply takes to go quiet
 
 
 class DataChannelSender:
@@ -173,10 +174,19 @@ class BotAudioTrack(MediaStreamTrack):
         return True
 
     def clear(self) -> float:
-        """Drop everything not played yet; returns the seconds dropped. No on_end for the cut reply."""
-        dropped = sum(len(s.pcm) - s.pos for s in self._segments) / 2 / WEBRTC_RATE
+        """Drop everything not played yet; returns the seconds dropped. No on_end for the cut reply.
+        A reply being heard fades out over its next FADE_SECS instead of stopping dead."""
+        dropped = self.queued_secs
+        tail = b""
+        if self._playing is not None:
+            tail = b"".join(s.pcm[s.pos:] for s in self._segments if s.utterance_id == self._playing)
+            tail = tail[:int(FADE_SECS * WEBRTC_RATE) * 2]
         self._segments.clear()
         self._playing = None
+        if tail:
+            samples = np.frombuffer(tail, dtype=np.int16)
+            faded = (samples * np.linspace(1, 0, len(samples))).astype(np.int16)
+            self._segments.append(_Segment(None, faded.tobytes(), is_end=False, aside=True))
         return dropped
 
     @property

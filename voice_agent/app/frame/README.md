@@ -120,7 +120,7 @@ TTS 组件读这两个标记时用 `getattr(frame, "is_first", True)`：普通 `
 | `BotStartedSpeakingFrame`（`bot_started_speaking`） | 回复的第一块音频开始播（WebRTC）或已发出（WebSocket） | transport | 轮次管理：bot 进入忙碌状态（这期间用户的话按插话处理） | WebRTC 页面 |
 | `BotStoppedSpeakingFrame`（`bot_stopped_speaking`） | 回复播完（WebRTC 精确；WebSocket 按播放时长估算） | transport | 轮次管理：bot 空闲，可以处理下一轮<br>`STFRComponent`：自己的回复播完了，看有没有结果要主动报告 | WebRTC 页面 |
 | `BotSpokeFrame`（`bot_spoke`） | 一轮回复结束（播完或被打断），**先于** `BotStoppedSpeakingFrame` | transport（由 `SpokenLedger` 记账） | `ConversationContext`：把用户实际听到的部分写进对话历史 | WebRTC 页面 |
-| `InterruptFrame`（`interrupt`） | 用户插话打断，或说了"闭嘴" | 轮次管理（`KeywordInterruptAggregator` 及子类）；`STFRComponent`（用户开口时，打断自己正在播的通知轮） | LLM 组件、TTS 组件：取消当前这一轮、丢掉积压（`VolTTS2Component` 还会取消合成会话）<br>transport：清空没播的音频，按已播部分发 `BotSpokeFrame` | 是：客户端据此清空播放缓冲 |
+| `InterruptFrame`（`interrupt`） | 用户插话打断，或说了"闭嘴" | 轮次管理（`KeywordInterruptAggregator` 及子类）；`STFRComponent`（用户开口时，打断自己正在播的通知轮） | LLM 组件、TTS 组件：取消当前这一轮、丢掉积压（`VolTTS2Component` 还会取消合成会话）<br>transport：清空没播的音频（WebRTC 正在播的会用约 0.2 秒淡出），按已播部分发 `BotSpokeFrame` | 是：客户端据此清空播放缓冲 |
 | `ReplyEndFrame`（`reply_end`） | 回复的最后一块音频发出（WebSocket）或播完（WebRTC） | transport | 无（不经过 controller，只发给客户端） | 是 |
 | `TurnHeldFrame`（`turn_held`） | 用户停顿了，但 smart turn 判断还没说完，这一轮先压着等 | 轮次管理（`SmartTurnKeywordInterruptAggregator` 及子类） | `BackchannelComponent`：决定要不要附和一声。没有这个组件时无人订阅 | 否 |
 | `BackchannelFrame`（`backchannel`） | 决定附和（"嗯"） | `BackchannelComponent` | `WebRTCOutput`：bot 没在出声时立刻播。它不是回复：没有 `utterance_id`，不发开始 / 停止说话事件，不进对话历史 | WebRTC 页面（不含音频） |
