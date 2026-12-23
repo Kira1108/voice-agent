@@ -138,3 +138,20 @@ UserUtteranceAggregator             状态 + 看门狗 + start_turn / interrupt_
 | `rules.py` | 纯文字规则：`is_stop_command`、`is_backchannel`、`is_barge_in`，以及停止词、附和字表 |
 
 测试在 `project/tests/test_turn.py`（各个场景）和 `test_turn_parts.py`（上面这几个小零件），运行：`cd project && python -m pytest`。
+
+## bot 的附和（`backchannel.py`，可选）
+
+用户说到一半停顿时，bot 轻声"嗯"一下，表示在听。
+
+```
+aggregator ──TurnHeldFrame──▶ BackchannelComponent ──BackchannelFrame──▶ transport 立刻播
+          （停了，但没说完）     （现在合适吗？说哪个？）
+```
+
+- **开关**：pipeline 里放上 `BackchannelComponent(tts)` 就是开，不放就是关。aggregator 只广播一个"没说完"的事件，不知道附和的存在。
+- **不经过 LLM 和 TTS**：音频用 bot 自己的音色提前合成，存在 `output/backchannel/<模型>_<音色>/`，每个音色只合成一次。也可以手工换成别的 wav。复刻音色重新训练后编号不变，要删掉对应目录。
+- **什么时候不出声**：说得还不到 1 秒、smart turn 觉得可能快说完了、4 秒内刚附和过、bot 正在出声。都通过了，再按概率（`chance`，默认 0.7）决定。
+- **说哪个词**：用户卡壳时（句尾是"那个""就是""我觉得"）或者还没说几句，只用"嗯""嗯嗯"；说得够多了，偶尔用"理解""明白"。
+- **不进对话历史**：它没有信息量，记进去会把用户的一轮切成两半。
+
+目前只有 WebRTC 会播，WebSocket 客户端不支持。

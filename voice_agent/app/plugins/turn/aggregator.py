@@ -11,6 +11,7 @@ from app.frame import (
     StopFrame,
     TextAudioFrame,
     TextFrame,
+    TurnHeldFrame,
     UserStartedSpeakingFrame,
     UserStoppedSpeakingFrame,
 )
@@ -319,6 +320,11 @@ class SmartTurnKeywordInterruptAggregator(KeywordInterruptAggregator):
         else:
             self.logger.info(f"{tag} 🔴 TURN NOT DONE p={result.probability:.2f}, waiting {self.turn_wait_secs:.1f}s: {pending.text!r}")
             self._wait_then_flush()
+            if self.controller:
+                self.controller.receive(TurnHeldFrame(
+                    utterance_id=pending.utterance_id, text=pending.text,
+                    probability=result.probability, speech_secs=pending.duration or 0.0,
+                ))
 
     async def cleanup(self):
         self._cancel_wait()

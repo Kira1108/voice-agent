@@ -27,6 +27,7 @@ from app.metrics.latency import mark, tracker_for
 from app.metrics.latency import report as report_latency
 from app.frame import (
     AudioFrame,
+    BackchannelFrame,
     BotSpokeFrame,
     BotStartedSpeakingFrame,
     BotStoppedSpeakingFrame,
@@ -138,6 +139,7 @@ class _Segment:
     is_end: bool
     pos: int = 0
     sentence: Sentence | None = None  # the sentence this audio belongs to: playing it counts as heard
+    aside: bool = False               # a backchannel, not a reply: played without on_start / on_end
 
 
 class BotAudioTrack(MediaStreamTrack):
@@ -162,6 +164,14 @@ class BotAudioTrack(MediaStreamTrack):
     def enqueue(self, utterance_id: int | None, pcm: bytes, is_end: bool, sentence: Sentence | None = None):
         self._segments.append(_Segment(utterance_id, pcm, is_end, sentence=sentence))
 
+    def play_aside(self, pcm: bytes) -> bool:
+        """Play a backchannel now, unless there is something else to play. A reply that comes in meanwhile
+        follows it."""
+        if self._segments:
+            return False
+        self._segments.append(_Segment(None, pcm, is_end=False, aside=True))
+        return True
+
     def clear(self) -> float:
         """Drop everything not played yet; returns the seconds dropped. No on_end for the cut reply."""
         dropped = sum(len(s.pcm) - s.pos for s in self._segments) / 2 / WEBRTC_RATE
@@ -179,7 +189,7 @@ class BotAudioTrack(MediaStreamTrack):
         while self._segments and len(out) < need:
             seg = self._segments[0]
             if seg.pos < len(seg.pcm):
-                if self._playing != seg.utterance_id:
+                if not seg.aside and self._playing != seg.utterance_id:
                     self._playing = seg.utterance_id
                     if self.on_start:
                         self.on_start(seg.utterance_id)
@@ -224,7 +234,7 @@ class WebRTCOutput(PipelineComponent):
     """
 
     control_frames = (StopFrame, InterruptFrame, UserStartedSpeakingFrame, UserStoppedSpeakingFrame, ConversationFrame,
-                      TasksFrame)
+                      TasksFrame, BackchannelFrame)
 
     def __init__(self, controller: SessionController | None = None, recorder: DualChannelRecorder | None = None):
         super().__init__(controller)
@@ -287,8 +297,18 @@ class WebRTCOutput(PipelineComponent):
             )
         elif isinstance(frame, (UserStartedSpeakingFrame, UserStoppedSpeakingFrame, ConversationFrame, TasksFrame)):
             self.events.send(frame)
+        elif isinstance(frame, BackchannelFrame):
+            self._play_backchannel(frame)
         else:
             await super().on_control(frame)
+
+    def _play_backchannel(self, frame: BackchannelFrame):
+        resampler = StreamResampler(frame.sample_rate, WEBRTC_RATE)  # its own: the reply's keeps its state
+        if not self.track.play_aside(resampler.process(frame.audio_data) + resampler.flush()):
+            return  # the bot is speaking
+        self.events.send(frame)
+        if self.recorder is not None:
+            self.recorder.add_bot(frame.audio_data, frame.sample_rate, None, True)
 
     def _to_track_rate(self, frame: AudioFrame) -> bytes:
         key = (frame.utterance_id, frame.sample_rate)

@@ -72,6 +72,25 @@ class UserStoppedSpeakingFrame(EventFrame):
     utterance_id: Optional[int] = Field(default=None, description="utterance that ended, None for a false start")
 
 
+class TurnHeldFrame(EventFrame):
+    """Broadcast by the turn-taking aggregator when the user paused but has not finished: the turn is held back,
+    waiting for more. Nothing depends on it; the backchannel component may say "嗯" in the pause."""
+    event_type: Literal["turn_held"] = Field(default="turn_held", description = "type of the event frame")
+    utterance_id: Optional[int] = Field(default=None, description="last utterance of the turn so far")
+    text: str = Field(default="", description="what the user said of the turn so far")
+    probability: float = Field(default=0.0, description="how likely the turn is done, as judged by smart turn")
+    speech_secs: float = Field(default=0.0, description="seconds of speech in the turn so far")
+
+
+class BackchannelFrame(EventFrame):
+    """Broadcast by the backchannel component: a short "嗯" for the transport to play right now, if the bot is
+    silent. Not a reply: no utterance id, no bot started / stopped events, nothing in the conversation."""
+    event_type: Literal["backchannel"] = Field(default="backchannel", description = "type of the event frame")
+    text: str = Field(default="", description="what is said")
+    audio_data: bytes = Field(default=b"", repr=False, exclude=True, description="int16 mono PCM; not sent to the page")
+    sample_rate: int = Field(default=24000, description="of audio_data")
+
+
 class ConversationFrame(EventFrame):
     """Broadcast by the ConversationContext whenever it changes: the whole history, as the LLM will see it next
     turn, plus what each reply generated, so a page can show what was cut. Informational, for display."""

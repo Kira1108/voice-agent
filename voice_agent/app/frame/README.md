@@ -122,10 +122,12 @@ TTS 组件读这两个标记时用 `getattr(frame, "is_first", True)`：普通 `
 | `BotSpokeFrame`（`bot_spoke`） | 一轮回复结束（播完或被打断），**先于** `BotStoppedSpeakingFrame` | transport（由 `SpokenLedger` 记账） | `ConversationContext`：把用户实际听到的部分写进对话历史 | WebRTC 页面 |
 | `InterruptFrame`（`interrupt`） | 用户插话打断，或说了"闭嘴" | 轮次管理（`KeywordInterruptAggregator` 及子类）；`STFRComponent`（用户开口时，打断自己正在播的通知轮） | LLM 组件、TTS 组件：取消当前这一轮、丢掉积压（`VolTTS2Component` 还会取消合成会话）<br>transport：清空没播的音频，按已播部分发 `BotSpokeFrame` | 是：客户端据此清空播放缓冲 |
 | `ReplyEndFrame`（`reply_end`） | 回复的最后一块音频发出（WebSocket）或播完（WebRTC） | transport | 无（不经过 controller，只发给客户端） | 是 |
+| `TurnHeldFrame`（`turn_held`） | 用户停顿了，但 smart turn 判断还没说完，这一轮先压着等 | 轮次管理（`SmartTurnKeywordInterruptAggregator` 及子类） | `BackchannelComponent`：决定要不要附和一声。没有这个组件时无人订阅 | 否 |
+| `BackchannelFrame`（`backchannel`） | 决定附和（"嗯"） | `BackchannelComponent` | `WebRTCOutput`：bot 没在出声时立刻播。它不是回复：没有 `utterance_id`，不发开始 / 停止说话事件，不进对话历史 | WebRTC 页面（不含音频） |
 | `ConversationFrame`（`conversation`） | 对话历史每次变化：新的一轮、回复生成完、播放结果回来 | `ConversationContext` | 无组件订阅，只用于展示 | WebRTC 页面（"对话历史"栏） |
 | `TasksFrame`（`tasks`） | 后台任务每次变化：委派、调工具、工具返回、查完、告诉用户、取消 | `STFRComponent` | 无组件订阅，只用于展示 | WebRTC 页面（"后台 THINKER"栏） |
 
-WebSocket transport 只把 `StopFrame`、`InterruptFrame`、`ReplyEndFrame` 和回复音频发给客户端，不转发 `ConversationFrame`、`TasksFrame` 和用户开口 / 停口事件。
+WebSocket transport 只把 `StopFrame`、`InterruptFrame`、`ReplyEndFrame` 和回复音频发给客户端，不转发 `ConversationFrame`、`TasksFrame` 和用户开口 / 停口事件，也不播附和（`BackchannelFrame`）。
 
 ### 各事件的专有字段
 
@@ -138,6 +140,12 @@ WebSocket transport 只把 `StopFrame`、`InterruptFrame`、`ReplyEndFrame` 和�
 | `BotSpokeFrame` | `utterance_id` | `int \| None` | 这个回复回答的是哪一句 |
 | | `sentences` | `list[(str, float)] \| None` | 回复的每一句和它被播出的比例，1.0 是整句播完，0.0 是一点没播。`None`：transport 不知道播的是哪段文字（TTS 没在音频上标句子，比如 `VolTTS2`）；`[]`：一点都没播 |
 | | `interrupted` | `bool` | 是否被打断 |
+| `TurnHeldFrame` | `utterance_id` | `int \| None` | 这一轮目前最后一句的 id |
+| | `text` | `str` | 这一轮到目前为止说的话 |
+| | `probability` | `float` | smart turn 判断"说完了"的概率 |
+| | `speech_secs` | `float` | 这一轮到目前为止说了几秒（不含停顿） |
+| `BackchannelFrame` | `text` | `str` | 附和的词 |
+| | `audio_data`、`sample_rate` | `bytes`、`int` | int16 单声道 PCM 和采样率；`audio_data` 不序列化，不会发给页面 |
 | `ConversationFrame` | `turns` | `list[dict]` | 完整对话历史，旧的在前。每轮的字段见 `ConversationContext.snapshot()`：`utterance_id`、`user`、`said`（下一轮发给 LLM 的回复）、`heard`、`generated`、`reported`、`interrupted` |
 | `TasksFrame` | `tasks` | `list[dict]` | 本次会话所有后台任务，旧的在前。每个任务的字段见 `Task.snapshot()`：`id`、`instruction`、`status`、`result`、`error`、`reported`、`started`、`finished`、`steps` |
 

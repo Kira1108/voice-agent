@@ -5,3 +5,4 @@ from .aggregator import (
     SmartTurnKeywordInterruptAggregator,
     UserUtteranceAggregator,
 )
+from .backchannel import BackchannelComponent

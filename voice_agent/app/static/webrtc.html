@@ -357,6 +357,7 @@ const EVENTS = {
   bot_stopped_speaking: () => { laneState("bot", ""); mark("bot", "stop"); },
   reply_end: (e) => log("bot", `${mode().bot}播完了，${mode().reply} #${e.utterance_id}`),
   interrupt: (e) => { laneState("bot", ""); mark("both", "interrupt", "打断"); log("interrupt", `打断了对 #${e.utterance_id} 的${mode().reply}`); },
+  backchannel: (e) => { mark("bot", "start"); log("bot", `${mode().bot}附和：${e.text}`); },
   stop: () => { log("bot", "服务端结束了通话"); hangUp(false); },
   latency: (e) => showLatency(e),
   conversation: (e) => renderConversation(e.turns),

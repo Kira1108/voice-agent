@@ -30,7 +30,7 @@ from app.plugins.stt.component import Qwen3STTComponent, TencentSTTComponent
 from app.plugins.tts.bailian_tts import BailianTTS
 from app.plugins.tts.component import VolTTS2Component, VolTTSComponent
 from app.plugins.tts.vol_tts import VolTTS
-from app.plugins.turn import BargeInAggregator
+from app.plugins.turn import BackchannelComponent, BargeInAggregator
 from app.transport.webrtc import WebRTCTransport
 from app.plugins.tts.vol_tts2 import VolTTS2
 
@@ -57,13 +57,17 @@ def chatbot_components():
     ]
 
 
-def bailian_chat_components():
-    """chatbot, with the Bailian TTS (app/plugins/tts/bailian_tts.py): sentence by sentence, like VolTTS."""
+def bailian_chat_components(backchannel: bool = True):
+    """chatbot, with the Bailian TTS (app/plugins/tts/bailian_tts.py): sentence by sentence, like VolTTS.
+
+    backchannel: say "嗯" now and then while the user pauses mid-turn (app/plugins/turn/backchannel.py)."""
+    tts = BailianTTS(model="qwen-audio-3.1-tts-flash", voice="qiaoxiaojiao_v3.1")
     return [
         TencentSTTComponent(),
         BargeInAggregator(),
+        *([BackchannelComponent(tts)] if backchannel else []),
         NaiveAgentComponent(model=local_llm_model()),
-        VolTTSComponent(BailianTTS(model="qwen-audio-3.1-tts-flash", voice="longanhuan_v3.1")),
+        VolTTSComponent(tts),
     ]
 
 

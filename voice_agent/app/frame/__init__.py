@@ -1,5 +1,6 @@
 from .base import AudioFrame, InterimTextFrame, TextAudioFrame, TextFrame, TextStreamFrame
 from .events import (
+    BackchannelFrame,
     BotSpokeFrame,
     BotStartedSpeakingFrame,
     BotStoppedSpeakingFrame,
@@ -9,6 +10,7 @@ from .events import (
     ReplyEndFrame,
     StopFrame,
     TasksFrame,
+    TurnHeldFrame,
     UserStartedSpeakingFrame,
     UserStoppedSpeakingFrame,
 )

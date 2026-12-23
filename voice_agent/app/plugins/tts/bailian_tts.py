@@ -60,6 +60,14 @@ class BailianTTS:
             pass  # no running loop (e.g. built at import time): connect on first use
 
     @property
+    def model_id(self) -> str:
+        return f"bailian-{self.model}"
+
+    @property
+    def speaker(self) -> str:
+        return self.voice
+
+    @property
     def sample_rate(self) -> int:
         return self._sample_rate
 
